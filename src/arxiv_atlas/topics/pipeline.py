@@ -38,6 +38,22 @@ def fit_run(store: TopicStore, model: str, since: date, sample_size: int, params
     return run_id
 
 
+def refit(store: TopicStore, model: str, since: date, sample_size: int, params: FitParams) -> int:
+    """Replace the topics with a new run in which every paper has one; returns its id.
+
+    Fitting anew is what lets a new topic appear: giving new papers the old topics never
+    creates one. One transaction: until it commits, readers keep seeing the previous
+    topics instead of a half-built run.
+    """
+    with store.transaction():
+        run_id = fit_run(store, model, since, sample_size, params)
+        run = store.run(run_id)
+        assert run is not None
+        assign_pending(store, run)
+        store.delete_runs_except(run_id)
+    return run_id
+
+
 def assign_pending(store: TopicStore, run: TopicRun, chunk_size: int = 20_000) -> int:
     """Give every in-scope paper without a topic in `run` one; returns how many."""
     reference = store.reference(run.id)

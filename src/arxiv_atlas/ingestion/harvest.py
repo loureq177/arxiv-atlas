@@ -2,8 +2,8 @@
 
 OAI-PMH filters by *datestamp* (last metadata change), not by submission date. Every
 record has exactly one current datestamp, so covering all windows from arXiv's
-earliest datestamp to today yields every record; a record modified mid-backfill moves
-to a recent window and is picked up there or by the next `update`.
+earliest datestamp to today yields every record; a record modified mid-harvest moves
+to a recent window and is picked up there or by the next sync.
 """
 
 from __future__ import annotations
@@ -28,10 +28,12 @@ TARGET_SETS: dict[str, str] = {
 }
 TARGET_CATEGORIES = frozenset(TARGET_SETS.values())
 EARLIEST_DATESTAMP = date(2005, 9, 16)  # from the endpoint's Identify response
+# Small enough that a window which has to restart loses little, large enough to keep
+# the number of runs low.
+WINDOW_DAYS = 30
 
 
 class HarvestRepository(Protocol):
-    def is_window_done(self, set_spec: str, from_date: date, until_date: date) -> bool: ...
     def find_unfinished_run(
         self, set_spec: str, from_date: date, until_date: date
     ) -> HarvestRun | None: ...
@@ -73,28 +75,18 @@ class Harvester:
         self._sets = list(sets)
         self._now = now
 
-    def today(self) -> date:
-        return self._now().date()
+    def sync(self) -> None:
+        """Fetch everything not harvested yet: the whole history at first, then changes.
 
-    def backfill(self, start: date, end: date, window_days: int) -> None:
-        windows = date_windows(start, end, window_days)
+        Each set continues from the last day it completed. That day is fetched again
+        because records stamped with it may have arrived after that run finished;
+        upserts make the overlap harmless. An interrupted sync resumes the same window.
+        """
+        today = self._now().date()
         for set_spec in self._sets:
-            for from_date, until_date in windows:
-                if self._repo.is_window_done(set_spec, from_date, until_date):
-                    continue
+            start = self._repo.last_done_until(set_spec) or EARLIEST_DATESTAMP
+            for from_date, until_date in date_windows(start, today, WINDOW_DAYS):
                 self.harvest_window(set_spec, from_date, until_date)
-
-    def update(self) -> None:
-        """Fetch everything changed since the last completed window, per set."""
-        today = self.today()
-        for set_spec in self._sets:
-            last = self._repo.last_done_until(set_spec)
-            if last is None:
-                log.warning("%s has never been harvested; run `backfill` first", set_spec)
-                continue
-            # Re-fetch the last day too: records stamped with it may have arrived
-            # after that run finished. Upserts make the overlap harmless.
-            self.harvest_window(set_spec, last, today)
 
     def harvest_window(self, set_spec: str, from_date: date, until_date: date) -> None:
         run = self._repo.find_unfinished_run(set_spec, from_date, until_date)

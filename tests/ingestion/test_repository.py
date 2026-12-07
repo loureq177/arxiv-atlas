@@ -68,10 +68,9 @@ def test_deleted_records_are_flagged(repo, fixture_bytes):
 def test_run_lifecycle(repo):
     window = ("stat:stat:ML", date(2026, 1, 1), date(2026, 1, 31))
     run_id = repo.start_run(*window)
-    assert not repo.is_window_done(*window)
+    assert repo.find_unfinished_run(*window).id == run_id
 
     repo.finish_run(run_id)
 
-    assert repo.is_window_done(*window)
     assert repo.find_unfinished_run(*window) is None
     assert repo.last_done_until("stat:stat:ML") == date(2026, 1, 31)

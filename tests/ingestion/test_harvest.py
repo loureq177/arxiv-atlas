@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from arxiv_atlas.ingestion.harvest import Harvester, date_windows
+from arxiv_atlas.ingestion.harvest import EARLIEST_DATESTAMP, Harvester, date_windows
 from arxiv_atlas.ingestion.parser import OaiError, parse_list_records
 from arxiv_atlas.ingestion.repository import HarvestRun
 
@@ -31,9 +31,6 @@ class FakeRepo:
             for run_id, r in self.runs.items()
             if (r.set_spec, r.from_date, r.until_date) == (set_spec, from_date, until_date)
         ]
-
-    def is_window_done(self, set_spec, from_date, until_date):
-        return any(r.status == "done" for _, r in self._match(set_spec, from_date, until_date))
 
     def find_unfinished_run(self, set_spec, from_date, until_date):
         for run_id, r in reversed(self._match(set_spec, from_date, until_date)):
@@ -115,17 +112,15 @@ def test_harvest_window_follows_tokens_and_filters_categories(fixture_bytes):
     assert repo.runs[1].status == "done"
 
 
-def test_backfill_skips_done_windows(fixture_bytes):
+def test_first_sync_harvests_the_whole_history(fixture_bytes):
     repo, client = FakeRepo(), FakeClient(fixture_bytes)
-    harvester = make_harvester(client, repo)
-    harvester.backfill(date(2026, 1, 1), date(2026, 1, 20), window_days=10)
-    client.calls.clear()
 
-    harvester.backfill(date(2026, 1, 1), date(2026, 1, 30), window_days=10)
+    make_harvester(client, repo).sync()
 
-    assert [c for c in client.calls if c[0] == "list"] == [
-        ("list", "cs:cs:LG", date(2026, 1, 21), date(2026, 1, 30))
-    ]
+    lists = [c for c in client.calls if c[0] == "list"]
+    assert lists[0] == ("list", "cs:cs:LG", EARLIEST_DATESTAMP, date(2005, 10, 15))
+    assert lists[-1][3] == NOW.date()
+    assert all(r.status == "done" for r in repo.runs.values())
 
 
 def test_crashed_run_resumes_from_saved_token(fixture_bytes):
@@ -165,13 +160,12 @@ def test_bad_resumption_token_restarts_window(fixture_bytes):
     assert repo.runs[1].status == "done"
 
 
-def test_update_continues_from_last_done_day(fixture_bytes):
+def test_sync_continues_from_last_done_day(fixture_bytes):
     repo, client = FakeRepo(), FakeClient(fixture_bytes)
     run_id = repo.start_run("cs:cs:LG", date(2026, 10, 1), date(2026, 10, 20))
     repo.finish_run(run_id)
 
-    make_harvester(client, repo, sets=("cs:cs:LG", "cs:cs:CL")).update()
+    make_harvester(client, repo).sync()
 
     lists = [c for c in client.calls if c[0] == "list"]
-    # cs:cs:CL was never backfilled, so update leaves it alone.
     assert lists == [("list", "cs:cs:LG", date(2026, 10, 20), date(2026, 10, 26))]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date
 from typing import LiteralString
@@ -112,6 +113,12 @@ class TopicStore:
     ) -> None:
         with self._conn.transaction(), self._conn.cursor() as cur:
             self._copy_paper_topics(cur, run_id, ids, labels, coords, fitted=False)
+
+    def transaction(self) -> AbstractContextManager[psycopg.Transaction]:
+        return self._conn.transaction()
+
+    def delete_runs_except(self, run_id: int) -> None:
+        self._conn.execute("DELETE FROM topic_runs WHERE id <> %s", (run_id,))
 
     def run(self, run_id: int | None = None) -> TopicRun | None:
         """The given run, or the latest one."""

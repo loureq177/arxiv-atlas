@@ -54,16 +54,6 @@ class HarvestRun:
     token_expires_at: datetime | None
 
 
-@dataclass(frozen=True, slots=True)
-class DatabaseStatus:
-    total_papers: int
-    deleted_papers: int
-    first_published: datetime | None
-    last_published: datetime | None
-    by_primary_category: list[tuple[str, int]]
-    runs: list[tuple[str, str, int, date]]  # set_spec, status, windows, latest until_date
-
-
 class Repository:
     def __init__(self, conn: psycopg.Connection) -> None:
         # Autocommit everywhere except inside explicit `transaction()` blocks.
@@ -76,15 +66,6 @@ class Repository:
 
     def close(self) -> None:
         self._conn.close()
-
-    def is_window_done(self, set_spec: str, from_date: date, until_date: date) -> bool:
-        row = self._conn.execute(
-            """SELECT 1 FROM harvest_runs
-               WHERE set_spec = %s AND from_date = %s AND until_date = %s AND status = 'done'
-               LIMIT 1""",
-            (set_spec, from_date, until_date),
-        ).fetchone()
-        return row is not None
 
     def find_unfinished_run(
         self, set_spec: str, from_date: date, until_date: date
@@ -173,31 +154,6 @@ class Repository:
         )
         last_until: date | None = row[0]
         return last_until
-
-    def status(self) -> DatabaseStatus:
-        total, deleted, first, last = _one_row(
-            self._conn.execute(
-                """SELECT count(*), count(*) FILTER (WHERE is_deleted),
-                          min(published_at), max(published_at)
-                   FROM papers"""
-            )
-        )
-        by_category = self._conn.execute(
-            """SELECT primary_category, count(*) FROM papers
-               WHERE NOT is_deleted GROUP BY 1 ORDER BY 2 DESC LIMIT 15"""
-        ).fetchall()
-        runs = self._conn.execute(
-            """SELECT set_spec, status, count(*), max(until_date)
-               FROM harvest_runs GROUP BY 1, 2 ORDER BY 1, 2"""
-        ).fetchall()
-        return DatabaseStatus(
-            total_papers=total,
-            deleted_papers=deleted,
-            first_published=first,
-            last_published=last,
-            by_primary_category=[(c, n) for c, n in by_category],
-            runs=[(s, st, n, u) for s, st, n, u in runs],
-        )
 
 
 def _one_row(cursor: psycopg.Cursor[TupleRow]) -> TupleRow:

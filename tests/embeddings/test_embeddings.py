@@ -2,7 +2,6 @@
 
 import zlib
 from collections.abc import Sequence
-from datetime import date
 
 import numpy as np
 import pytest
@@ -57,12 +56,8 @@ def test_embeds_everything_once(store):
 
 def test_embeds_title_and_abstract(store):
     embedder = BagOfWordsEmbedder()
-    embed_pending(store, embedder, since=date(2026, 10, 1))
+    embed_pending(store, embedder)
     assert "Diffusion models\n\ndenoising image generation" in embedder.calls[0]
-
-
-def test_since_skips_older_papers(store):
-    assert embed_pending(store, BagOfWordsEmbedder(), since=date(2026, 1, 1)) == 2
 
 
 def test_changed_abstract_is_embedded_again(db, store):
@@ -91,6 +86,6 @@ def test_search_ignores_vectors_from_another_model(store):
 
 
 def test_save_rejects_mismatched_lengths(store):
-    pending = store.pending("fake-model", None, "", 10)
+    pending = store.pending("fake-model", "", 10)
     with pytest.raises(ValueError, match="3 papers but 1 vectors"):
         store.save("fake-model", pending, np.zeros((1, DIM), dtype=np.float32))

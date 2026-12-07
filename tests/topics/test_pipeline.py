@@ -6,7 +6,7 @@ import pytest
 from pgvector import HalfVector
 
 from arxiv_atlas.topics.fit import FitParams
-from arxiv_atlas.topics.pipeline import assign_pending, fit_run
+from arxiv_atlas.topics.pipeline import assign_pending, fit_run, refit
 from arxiv_atlas.topics.store import TopicStore
 
 MODEL = "fake-model"
@@ -61,6 +61,31 @@ def test_runs_are_independent(store):
     assert second.id != first.id
     assert store.run().id == second.id  # latest by default
     assert sum(t.papers for t in store.summary(first.id)) == 120
+
+
+def test_refit_replaces_the_topics(store):
+    params = FitParams(n_neighbors=10, min_cluster_size=20, min_samples=5)
+    refit(store, MODEL, date(2020, 1, 1), 120, params)
+    run_id = refit(store, MODEL, date(2020, 1, 1), 100, params)
+
+    assert store.run().id == run_id
+    assert store.run(run_id - 1) is None
+    assert sum(t.papers for t in store.summary(run_id)) == 179
+
+
+def test_failed_refit_keeps_the_old_topics(store, monkeypatch):
+    params = FitParams(n_neighbors=10, min_cluster_size=20, min_samples=5)
+    run_id = refit(store, MODEL, date(2020, 1, 1), 120, params)
+
+    def crash(*_):
+        raise RuntimeError("crash after the fit was saved")
+
+    monkeypatch.setattr("arxiv_atlas.topics.pipeline.assign_pending", crash)
+    with pytest.raises(RuntimeError):
+        refit(store, MODEL, date(2020, 1, 1), 100, params)
+
+    assert store.run().id == run_id
+    assert sum(t.papers for t in store.summary(run_id)) == 179
 
 
 def test_too_few_papers(store):

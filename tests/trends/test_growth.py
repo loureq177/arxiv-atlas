@@ -3,7 +3,7 @@ from datetime import date
 import numpy as np
 import pytest
 
-from arxiv_atlas.trends.growth import MonthlyCounts, rank_by_growth
+from arxiv_atlas.trends.growth import MonthlyCounts, available_years, rank_by_growth, rank_by_year
 
 
 def counts(rows, totals):
@@ -44,3 +44,15 @@ def test_small_topics_are_left_out():
 def test_needs_months_before_the_recent_ones():
     with pytest.raises(ValueError, match="too few"):
         rank_by_growth(counts([[1, 1]], [10, 10]), recent_months=2)
+
+
+def test_available_years_and_rank_by_year():
+    months = [date(y, m, 1) for y in (2024, 2025) for m in range(1, 13)]
+    steady = [10] * 12 + [10] * 12
+    surging = [2] * 12 + [20] * 12
+    mc = MonthlyCounts(months, [0, 1], np.array([steady, surging]), np.array([1000] * 24))
+    assert available_years(mc) == [2025]
+    trends = rank_by_year(mc, 2025, min_papers=30)
+    assert [t.topic_id for t in trends] == [1, 0]
+    assert trends[0].papers == 240
+    assert trends[1].growth == pytest.approx(1.0)

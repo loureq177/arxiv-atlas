@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 import psycopg
 from pgvector import HalfVector
@@ -19,6 +20,8 @@ CROSS JOIN LATERAL (SELECT p.title || E'\\n\\n' || p.abstract AS text) d
 LEFT JOIN paper_embeddings e ON e.arxiv_id = p.arxiv_id
 WHERE NOT p.is_deleted
   AND (e.arxiv_id IS NULL OR e.model <> %(model)s OR e.text_md5 <> md5(d.text))
+  AND (%(categories)s::text[] IS NULL OR p.categories && %(categories)s::text[])
+  AND (%(since)s::date IS NULL OR p.published_at >= %(since)s::date)
 """
 
 
@@ -44,11 +47,30 @@ class EmbeddingStore:
         register_vector(conn)  # needs the extension, so run migrations first
         self._conn = conn
 
-    def count_pending(self, model: str) -> int:
-        row = self._conn.execute("SELECT count(*) " + _PENDING, {"model": model}).fetchone()
+    def count_pending(
+        self,
+        model: str,
+        categories: Sequence[str] | None = None,
+        since: date | None = None,
+    ) -> int:
+        row = self._conn.execute(
+            "SELECT count(*) " + _PENDING,
+            {
+                "model": model,
+                "categories": list(categories) if categories else None,
+                "since": since,
+            },
+        ).fetchone()
         return int(row[0]) if row else 0
 
-    def pending(self, model: str, after: str, limit: int) -> list[PendingPaper]:
+    def pending(
+        self,
+        model: str,
+        after: str,
+        limit: int,
+        categories: Sequence[str] | None = None,
+        since: date | None = None,
+    ) -> list[PendingPaper]:
         """Papers with no up-to-date embedding, `limit` at a time, ordered by id.
 
         `after` is the last id of the previous batch (keyset pagination): each call
@@ -58,7 +80,13 @@ class EmbeddingStore:
             "SELECT p.arxiv_id, d.text, md5(d.text) "
             + _PENDING
             + " AND p.arxiv_id > %(after)s ORDER BY p.arxiv_id LIMIT %(limit)s",
-            {"model": model, "after": after, "limit": limit},
+            {
+                "model": model,
+                "categories": list(categories) if categories else None,
+                "since": since,
+                "after": after,
+                "limit": limit,
+            },
         ).fetchall()
         return [PendingPaper(*row) for row in rows]
 

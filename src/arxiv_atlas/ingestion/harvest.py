@@ -68,14 +68,20 @@ class Harvester:
         client: OaiClient,
         repo: HarvestRepository,
         sets: Iterable[str] = TARGET_SETS,
+        categories: Iterable[str] = TARGET_CATEGORIES,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._client = client
         self._repo = repo
         self._sets = list(sets)
+        self._categories = frozenset(categories)
         self._now = now
 
-    def sync(self) -> None:
+    def sync(
+        self,
+        on_progress: Callable[[str, int, int], None] | None = None,
+        since: date | None = None,
+    ) -> None:
         """Fetch everything not harvested yet: the whole history at first, then changes.
 
         Each set continues from the last day it completed. That day is fetched again
@@ -83,10 +89,19 @@ class Harvester:
         upserts make the overlap harmless. An interrupted sync resumes the same window.
         """
         today = self._now().date()
+        plan: list[tuple[str, date, date]] = []
         for set_spec in self._sets:
-            start = self._repo.last_done_until(set_spec) or EARLIEST_DATESTAMP
+            default_start = since or EARLIEST_DATESTAMP
+            start = self._repo.last_done_until(set_spec) or default_start
             for from_date, until_date in date_windows(start, today, WINDOW_DAYS):
-                self.harvest_window(set_spec, from_date, until_date)
+                plan.append((set_spec, from_date, until_date))
+        total = len(plan)
+        for idx, (set_spec, from_date, until_date) in enumerate(plan):
+            if on_progress is not None:
+                on_progress(f"{set_spec} ({from_date}..{until_date})", idx, total)
+            self.harvest_window(set_spec, from_date, until_date)
+        if on_progress is not None:
+            on_progress("harvest complete", total, total)
 
     def harvest_window(self, set_spec: str, from_date: date, until_date: date) -> None:
         run = self._repo.find_unfinished_run(set_spec, from_date, until_date)
@@ -109,7 +124,7 @@ class Harvester:
         try:
             page = self._fetch(set_spec, from_date, until_date, token, run_id)
             while True:
-                relevant = [p for p in page.papers if is_relevant(p)]
+                relevant = [p for p in page.papers if is_relevant(p, self._categories)]
                 self._repo.save_page(run_id, page, relevant)
                 log.info(
                     "%s %s..%s: page with %d records, %d kept",

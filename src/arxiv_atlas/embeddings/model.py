@@ -32,6 +32,15 @@ class SentenceTransformerEmbedder:
     def __init__(
         self, name: str = MODEL_NAME, revision: str = MODEL_REVISION, batch_size: int = 32
     ) -> None:
+        self.name = name
+        self._revision = revision
+        self._batch_size = batch_size
+        self._model: Any = None
+        self._load()
+
+    def _load(self) -> Any:
+        if self._model is not None:
+            return self._model
         # Imported here: torch takes seconds to import and most commands never need it.
         import torch
         from sentence_transformers import SentenceTransformer
@@ -40,24 +49,38 @@ class SentenceTransformerEmbedder:
         transformers_logging.disable_progress_bar()  # type: ignore[no-untyped-call]
 
         gpu = torch.cuda.is_available() or torch.backends.mps.is_available()
-        self.name = name
-        self._batch_size = batch_size
         kwargs: dict[str, Any] = {
-            "revision": revision,
+            "revision": self._revision,
             "model_kwargs": {"dtype": torch.float16 if gpu else torch.float32},
         }
         try:
             # Cache first: no network needed once the weights are downloaded.
-            self._model = SentenceTransformer(name, local_files_only=True, **kwargs)
+            model = SentenceTransformer(self.name, local_files_only=True, **kwargs)
         except OSError:
-            self._model = SentenceTransformer(name, **kwargs)
-        self._model.max_seq_length = MAX_TOKENS
-        dim = self._model.get_embedding_dimension()
+            model = SentenceTransformer(self.name, **kwargs)
+        model.max_seq_length = MAX_TOKENS
+        dim = model.get_embedding_dimension()
         if dim != DIM:
-            raise ValueError(f"{name} produces {dim}-d vectors, the database stores {DIM}-d")
+            raise ValueError(f"{self.name} produces {dim}-d vectors, the database stores {DIM}-d")
+        self._model = model
+        return model
+
+    def unload(self) -> None:
+        """Release GPU VRAM so Ollama can use the GPU exclusively during topic labeling."""
+        if self._model is None:
+            return
+        self._model = None
+        import gc
+
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def embed_documents(self, texts: Sequence[str]) -> Vectors:
-        vectors = self._model.encode_document(
+        model = self._load()
+        vectors = model.encode_document(
             list(texts),
             batch_size=self._batch_size,
             normalize_embeddings=True,
@@ -68,5 +91,6 @@ class SentenceTransformerEmbedder:
     def embed_query(self, text: str) -> Vectors:
         # Qwen3-Embedding prefixes queries with a task instruction and documents with
         # nothing; encode_query/encode_document apply the prompts from the model config.
-        vector = self._model.encode_query(text, normalize_embeddings=True)
+        model = self._load()
+        vector = model.encode_query(text, normalize_embeddings=True)
         return np.asarray(vector, dtype=np.float32)

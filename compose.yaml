@@ -9,7 +9,7 @@ services:
       POSTGRES_PASSWORD: atlas
       POSTGRES_DB: atlas
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -17,5 +17,48 @@ services:
       interval: 5s
       retries: 10
 
+  ollama:
+    image: docker.io/ollama/ollama:latest
+    mem_limit: 5g
+    devices:
+      - nvidia.com/gpu=all
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_CONTEXT_LENGTH: "1024"
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: "q8_0"
+      OLLAMA_KEEP_ALIVE: "2m"
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Containerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    environment:
+      HOST: 0.0.0.0
+      DATABASE_URL: postgresql://atlas:atlas@db:5432/atlas
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: qwen3.5:4b
+      ARXIV_ATLAS_CONTACT: ${ARXIV_ATLAS_CONTACT:-}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - hf_cache:/cache/huggingface
+
 volumes:
   pgdata:
+  ollama:
+  hf_cache:

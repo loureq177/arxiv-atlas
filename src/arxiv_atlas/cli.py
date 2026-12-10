@@ -1,29 +1,62 @@
-"""Command-line entry point: `arxiv-atlas <command>`."""
+"""Command-line entry point: `arxiv-atlas run` and `arxiv-atlas build`."""
+
+from __future__ import annotations
 
 import logging
 import os
-import time
-from collections.abc import Generator, Iterable
-from contextlib import contextmanager
-from datetime import UTC, datetime
+import threading
+from collections.abc import Callable, Sequence
+from datetime import UTC, date, datetime
+from typing import Annotated
 
 import psycopg
 import typer
 
-from arxiv_atlas.embeddings.store import EmbeddingStore
-from arxiv_atlas.ingestion.oai_client import OaiClient
-from arxiv_atlas.topics.store import TopicRun, TopicStore
+from arxiv_atlas.domains import DOMAINS
+from arxiv_atlas.embeddings.model import Embedder, Vectors
 
 DEFAULT_DSN = "postgresql://atlas:atlas@localhost:5432/atlas"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
 REFRESH_EVERY = 24 * 3600  # seconds; arXiv announces new papers once a day
 
 log = logging.getLogger("arxiv_atlas")
-app = typer.Typer(no_args_is_help=True, add_completion=False)
+app = typer.Typer(no_args_is_help=True, add_completion=True)
+
+
+def _complete_domain(incomplete: str) -> list[tuple[str, str]]:
+    needle = incomplete.lower()
+    return [
+        (d.key, d.label) for d in DOMAINS if needle in d.key.lower() or needle in d.label.lower()
+    ][:40]
+
+
+class _LockedEmbedder:
+    """Serializes calls into the shared SentenceTransformer across search and refresh."""
+
+    def __init__(self, inner: Embedder, lock: threading.Lock) -> None:
+        self._inner = inner
+        self._lock = lock
+        self.name = inner.name
+
+    def embed_documents(self, texts: Sequence[str]) -> Vectors:
+        with self._lock:
+            return self._inner.embed_documents(texts)
+
+    def embed_query(self, text: str) -> Vectors:
+        with self._lock:
+            return self._inner.embed_query(text)
+
+    def unload(self) -> None:
+        with self._lock:
+            unload_fn = getattr(self._inner, "unload", None)
+            if callable(unload_fn):
+                unload_fn()
 
 
 @app.callback()
 def main() -> None:
-    """Topics and trends in arXiv machine-learning papers."""
+    """Topics, trends and semantic search across arXiv."""
     # Libraries only report problems; our own modules also report progress.
     logging.basicConfig(
         level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -33,106 +66,147 @@ def main() -> None:
 
 @app.command()
 def run() -> None:
-    """Keep the atlas up to date: refresh now, then once a day."""
+    """Serve the web dashboard and refresh the default atlas once a day in the background."""
+    import uvicorn
+
+    from arxiv_atlas.api.app import create_app
+    from arxiv_atlas.api.jobs import BuildManager
+
+    dsn = os.environ.get("DATABASE_URL", DEFAULT_DSN)
+    host = os.environ.get("HOST", DEFAULT_HOST)
+    port = int(os.environ.get("PORT", str(DEFAULT_PORT)))
+
+    embed_lock = threading.Lock()
+    embedder_holder: list[Embedder] = []
+
+    def get_embedder() -> Embedder:
+        with embed_lock:
+            if not embedder_holder:
+                from arxiv_atlas.embeddings.model import SentenceTransformerEmbedder
+
+                embedder_holder.append(_LockedEmbedder(SentenceTransformerEmbedder(), embed_lock))
+            return embedder_holder[0]
+
+    manager = BuildManager(dsn, get_embedder)
+    stop_event = threading.Event()
+    worker = threading.Thread(
+        target=_refresh_loop,
+        args=(dsn, get_embedder, manager, stop_event),
+        name="atlas-refresh",
+        daemon=True,
+    )
+    worker.start()
+
+    api = create_app(dsn=dsn, get_embedder=get_embedder, build_manager=manager)
+    log.info("serving dashboard at http://%s:%d", host, port)
+    try:
+        uvicorn.run(api, host=host, port=port, log_level="warning")
+    finally:
+        stop_event.set()
+
+
+@app.command()
+def build(
+    domain: Annotated[
+        list[str],
+        typer.Option(
+            "--domain",
+            "-d",
+            help="Domain or arXiv subject code (repeat to combine, e.g. -d ml -d q-bio.NC).",
+            autocompletion=_complete_domain,
+        ),
+    ],
+    since: Annotated[
+        int,
+        typer.Option("--since", help="Include papers published from Jan 1 of this year."),
+    ] = 2020,
+) -> None:
+    """Build and save an atlas for one or more arXiv domains."""
     from arxiv_atlas.embeddings.model import SentenceTransformerEmbedder
+    from arxiv_atlas.ingestion.oai_client import OaiClient
+    from arxiv_atlas.labeling import OllamaNamer
     from arxiv_atlas.refresh import refresh
 
+    dsn = os.environ.get("DATABASE_URL", DEFAULT_DSN)
     embedder = SentenceTransformerEmbedder()
-    while True:
-        started = time.monotonic()
+    with (
+        psycopg.connect(dsn, autocommit=True) as conn,
+        OaiClient(contact=os.environ.get("ARXIV_ATLAS_CONTACT")) as client,
+        OllamaNamer() as namer,
+    ):
+        run_id = refresh(
+            conn,
+            client,
+            embedder,
+            namer=namer,
+            domain_keys=domain,
+            since=date(since, 1, 1),
+        )
+    log.info("saved atlas run %d", run_id)
+
+
+def _refresh_loop(
+    dsn: str,
+    get_embedder: Callable[[], Embedder],
+    manager: object,
+    stop_event: threading.Event,
+) -> None:
+    from arxiv_atlas.api.jobs import BuildManager
+    from arxiv_atlas.db.migrate import migrate
+    from arxiv_atlas.ingestion.oai_client import OaiClient
+    from arxiv_atlas.labeling import OllamaNamer, label_run
+    from arxiv_atlas.refresh import refresh
+
+    assert isinstance(manager, BuildManager)
+
+    while not stop_event.is_set():
+        if manager.has_running():
+            stop_event.wait(30)
+            continue
+        delay = 0.0
         try:
-            with _db() as conn, OaiClient(contact=os.environ.get("ARXIV_ATLAS_CONTACT")) as client:
-                refresh(conn, client, embedder)
+            with psycopg.connect(dsn, autocommit=True) as conn:
+                migrate(conn)
+                delay = _seconds_until_next_refresh(conn)
+                if delay > 0:
+                    run_row = conn.execute(
+                        "SELECT id FROM topic_runs ORDER BY id DESC LIMIT 1"
+                    ).fetchone()
+                    if run_row is not None:
+                        rid = int(run_row[0])
+                        with OllamaNamer() as namer:
+                            named = label_run(conn, rid, namer)
+                            if named > 0:
+                                namer.unload()
+                    log.info("topics are fresh; next refresh in %.1f h", delay / 3600)
+        except Exception:
+            log.exception("pre-refresh check failed; retrying shortly")
+            stop_event.wait(60)
+            continue
+
+        if delay > 0:
+            if stop_event.wait(delay):
+                return
+            continue
+
+        try:
+            embedder = get_embedder()
+            with (
+                psycopg.connect(dsn, autocommit=True) as conn,
+                OaiClient(contact=os.environ.get("ARXIV_ATLAS_CONTACT")) as client,
+                OllamaNamer() as namer,
+            ):
+                refresh(conn, client, embedder, namer=namer)
         except Exception:
             # Nothing is lost: the next pass resumes where this one stopped.
             log.exception("refresh failed; trying again at the next one")
-        time.sleep(max(0.0, started + REFRESH_EVERY - time.monotonic()))
+        stop_event.wait(REFRESH_EVERY)
 
 
-# The commands below show results in the terminal until the dashboard does.
-
-
-@app.command()
-def search(query: str) -> None:
-    """Find papers by meaning, not keywords."""
-    from arxiv_atlas.embeddings.model import SentenceTransformerEmbedder
-
-    embedder = SentenceTransformerEmbedder()
-    with _db() as conn:
-        hits = EmbeddingStore(conn).search(embedder.name, embedder.embed_query(query), k=10)
-    for hit in hits:
-        print(
-            f"{hit.similarity:.3f}  {_day(hit.published_at)}  {hit.arxiv_id:<12} "
-            f"{hit.primary_category:<8} {hit.title}"
-        )
-
-
-@app.command()
-def topics() -> None:
-    """List the largest topics with their keywords."""
-    with _db() as conn:
-        store = TopicStore(conn)
-        summary = store.summary(_latest_run(store).id)
-    total = sum(t.papers for t in summary)
-    unassigned = sum(t.papers for t in summary if t.topic_id is None)
-    found = [t for t in summary if t.topic_id is not None]
-    print(
-        f"{len(found)} topics over {total} papers, {unassigned / max(total, 1):.0%} fit none"
-        f"\n\n{'topic':>5}  {'papers':>6}  keywords"
-    )
-    for topic in found[:30]:
-        print(f"{topic.topic_id:>5}  {topic.papers:>6}  {', '.join(topic.keywords[:8])}")
-
-
-@app.command()
-def trends() -> None:
-    """Topics whose share of new papers grows fastest: the emerging ones."""
-    from arxiv_atlas.trends.growth import rank_by_growth
-    from arxiv_atlas.trends.store import monthly_counts
-
-    with _db() as conn:
-        store = TopicStore(conn)
-        run = _latest_run(store)
-        counts = monthly_counts(conn, run.id)
-        keywords = {t.topic_id: t.keywords for t in store.summary(run.id)}
-    try:
-        ranked = rank_by_growth(counts)
-    except ValueError as error:
-        raise SystemExit(str(error)) from None
-    row = {topic: i for i, topic in enumerate(counts.topic_ids)}
-    shares = counts.shares()[:, -24:]
-    print(
-        "share of papers in the last 3 months vs the 12 before, "
-        f"up to {counts.months[-1]:%Y-%m}\n\n"
-        f"{'topic':>5}  {'papers':>6}  {'share':>6}  {'before':>6}  {'growth':>6}  "
-        f"{'last 24 months':<24}  keywords"
-    )
-    for t in ranked[:20]:
-        print(
-            f"{t.topic_id:>5}  {t.papers:>6}  {t.share:>6.2%}  {t.share_before:>6.2%}  "
-            f"{t.growth:>5.1f}x  {_sparkline(shares[row[t.topic_id]]):<24}  "
-            f"{', '.join(keywords[t.topic_id][:5])}"
-        )
-
-
-@contextmanager
-def _db() -> Generator[psycopg.Connection]:
-    with psycopg.connect(os.environ.get("DATABASE_URL", DEFAULT_DSN), autocommit=True) as conn:
-        yield conn
-
-
-def _latest_run(store: TopicStore) -> TopicRun:
-    run = store.run()
-    if run is None:
-        raise SystemExit("no topics yet: `arxiv-atlas run` finds them")
-    return run
-
-
-def _sparkline(values: Iterable[float]) -> str:
-    values = list(values)
-    top = max(values, default=0) or 1
-    return "".join(" ▁▂▃▄▅▆▇█"[round(8 * v / top)] for v in values)
-
-
-def _day(value: datetime | None) -> str:
-    return value.astimezone(UTC).date().isoformat() if value else "-"
+def _seconds_until_next_refresh(conn: psycopg.Connection) -> float:
+    """Zero when no run exists or the latest run is at least 24 hours old."""
+    row = conn.execute("SELECT created_at FROM topic_runs ORDER BY id DESC LIMIT 1").fetchone()
+    if row is None or not isinstance(row[0], datetime):
+        return 0.0
+    age = (datetime.now(UTC) - row[0].astimezone(UTC)).total_seconds()
+    return float(max(0.0, REFRESH_EVERY - age))

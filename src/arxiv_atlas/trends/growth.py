@@ -30,6 +30,44 @@ class Trend:
     growth: float  # share / share_before
 
 
+def available_years(counts: MonthlyCounts) -> list[int]:
+    """Calendar years with enough data in both the year and the preceding year, newest first."""
+    months_per_year: dict[int, int] = {}
+    for month in counts.months:
+        months_per_year[month.year] = months_per_year.get(month.year, 0) + 1
+    return sorted(
+        (
+            year
+            for year, n_months in months_per_year.items()
+            if n_months >= 3 and months_per_year.get(year - 1, 0) >= 6
+        ),
+        reverse=True,
+    )
+
+
+def rank_by_year(counts: MonthlyCounts, year: int, min_papers: int = 30) -> list[Trend]:
+    """Topics ranked by share growth in calendar `year` compared to `year - 1`."""
+    cur_idx = [i for i, m in enumerate(counts.months) if m.year == year]
+    prev_idx = [i for i, m in enumerate(counts.months) if m.year == year - 1]
+    if not cur_idx or not prev_idx:
+        raise ValueError(f"cannot compare {year} against {year - 1}: missing months")
+    total_cur = int(counts.totals[cur_idx].sum())
+    total_prev = int(counts.totals[prev_idx].sum())
+    if total_cur <= 0 or total_prev <= 0:
+        return []
+    papers = counts.counts[:, cur_idx].sum(axis=1)
+    papers_before = counts.counts[:, prev_idx].sum(axis=1)
+    share = (papers + 1) / total_cur
+    share_before = (papers_before + 1) / total_prev
+    growth = share / share_before
+    trends = [
+        Trend(topic_id, int(papers[i]), float(share[i]), float(share_before[i]), float(growth[i]))
+        for i, topic_id in enumerate(counts.topic_ids)
+        if papers[i] + papers_before[i] >= min_papers
+    ]
+    return sorted(trends, key=lambda t: t.growth, reverse=True)
+
+
 def rank_by_growth(
     counts: MonthlyCounts, recent_months: int = 3, baseline_months: int = 12, min_papers: int = 30
 ) -> list[Trend]:

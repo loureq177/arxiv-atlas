@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ArXiv Atlas</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <a href="#/" class="brand" id="brand-link">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>ArXiv Atlas</span>
+        </a>
+        <select id="run-switcher" class="run-switcher" aria-label="Active atlas" hidden></select>
+      </div>
+
+      <form class="search-form" id="search-form" role="search">
+        <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <input
+          id="search-input"
+          type="search"
+          placeholder="Search topics and papers semantically…"
+          autocomplete="off"
+          aria-label="Search topics and papers"
+        >
+        <kbd class="kbd" title="Press / to search">/</kbd>
+      </form>
+
+      <nav class="nav" aria-label="Views">
+        <a href="#/" class="nav-tab" data-nav="topics">Topics</a>
+        <a href="#/map" class="nav-tab" data-nav="map">Map</a>
+        <a href="#/domains" class="nav-tab" data-nav="domains">Domains</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="app" class="app"></main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

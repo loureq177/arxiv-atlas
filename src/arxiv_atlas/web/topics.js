@@ -21,8 +21,29 @@ export async function renderOverview(appEl, syncSwitcher) {
     appEl.innerHTML = `
       <div class="empty-state">
         <h2>No topics yet</h2>
-        <p>Start a build in <a href="#/domains" style="color:var(--accent)">Domains</a> or wait for the first refresh.</p>
+        <p>Run a manual refresh or start a custom build in <a href="#/domains" style="color:var(--accent)">Domains</a>.</p>
+        <p style="margin-top:14px"><button id="empty-refresh" class="btn-primary">Refresh default atlas</button></p>
+        <p id="refresh-error" style="margin-top:8px;font-size:12.5px;color:var(--red)"></p>
       </div>`;
+    const btn = document.getElementById("empty-refresh");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const errEl = document.getElementById("refresh-error");
+      errEl.textContent = "";
+      try {
+        const res = await fetch("/api/refresh", { method: "POST" });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          errEl.textContent = body.detail || `Refresh failed (HTTP ${res.status})`;
+          btn.disabled = false;
+          return;
+        }
+        location.hash = "#/domains";
+      } catch (err) {
+        errEl.textContent = String(err.message || err);
+        btn.disabled = false;
+      }
+    });
     return;
   }
 
@@ -69,6 +90,7 @@ export async function renderOverview(appEl, syncSwitcher) {
         </p>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <button id="refresh-atlas" class="btn" title="Fetch new papers and rebuild this atlas">Refresh</button>
         ${yearPicker}
         <div class="segmented" role="tablist">
           ${hasTrends ? `<button data-sort="emerging" class="${state.topicSort === "emerging" ? "active" : ""}">3m</button>` : ""}
@@ -106,6 +128,27 @@ export async function renderOverview(appEl, syncSwitcher) {
       renderOverview(appEl, syncSwitcher);
     });
   });
+
+  const refreshBtn = document.getElementById("refresh-atlas");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", async () => {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "Starting…";
+      try {
+        const res = await fetch(`/api/runs/${run.id}/refresh`, { method: "POST" });
+        if (res.ok || res.status === 409) {
+          location.hash = "#/domains";
+          return;
+        }
+        const body = await res.json().catch(() => ({}));
+        refreshBtn.textContent = body.detail || "Refresh failed";
+        refreshBtn.disabled = false;
+      } catch {
+        refreshBtn.textContent = "Refresh failed";
+        refreshBtn.disabled = false;
+      }
+    });
+  }
 
   const yearSel = document.getElementById("year-select");
   if (yearSel) {

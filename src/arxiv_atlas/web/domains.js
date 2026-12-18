@@ -56,6 +56,7 @@ export async function renderDomains(appEl, syncSwitcher, switchRun) {
                         </div>
                         <div style="display:flex;gap:6px;flex-shrink:0">
                           <button class="btn" data-open-run="${r.id}">Open</button>
+                          <button class="btn" data-refresh-run="${r.id}" ${running ? "disabled" : ""} title="Fetch new papers and rebuild this atlas">Refresh</button>
                           ${data.runs.length > 1 ? `<button class="btn" data-delete-run="${r.id}" title="Delete">×</button>` : ""}
                         </div>
                       </div>`
@@ -185,6 +186,20 @@ export async function renderDomains(appEl, syncSwitcher, switchRun) {
     });
 
     appEl.querySelectorAll("[data-open-run]").forEach((b) => b.addEventListener("click", () => switchRun(Number(b.dataset.openRun), "#/")));
+    appEl.querySelectorAll("[data-refresh-run]").forEach((b) => b.addEventListener("click", async () => {
+      const errEl = document.getElementById("build-error");
+      errEl.textContent = "";
+      const rid = Number(b.dataset.refreshRun);
+      try {
+        const res = await fetch(`/api/runs/${rid}/refresh`, { method: "POST" });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          errEl.textContent = body.detail || `Refresh failed (HTTP ${res.status})`;
+          return;
+        }
+        await paint();
+      } catch (err) { errEl.textContent = String(err.message || err); }
+    }));
     appEl.querySelectorAll("[data-delete-run]").forEach((b) => b.addEventListener("click", async () => {
       const rid = Number(b.dataset.deleteRun);
       await fetch(`/api/runs/${rid}`, { method: "DELETE" });

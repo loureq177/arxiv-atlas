@@ -16,16 +16,20 @@ cp .env.example .env                 # then `set -a; source .env; set +a`
 uv sync
 source .venv/bin/activate            # exposes `arxiv-atlas` directly (or `uv tool install -e .`)
 arxiv-atlas --install-completion     # optional: tab completion for zsh/bash/fish
-arxiv-atlas run                      # dashboard at http://127.0.0.1:8000
+arxiv-atlas run                      # dashboard at http://127.0.0.1:8000 (manual refresh)
+arxiv-atlas refresh                  # manually harvest, embed, and rebuild topics
 arxiv-atlas build -d q-bio --since 2024  # optional: build any domain atlas from CLI
 ```
 
 Or run every service in containers with `podman compose up -d` (docker compose
 works too).
 
-`arxiv-atlas run` serves the web dashboard immediately on `127.0.0.1:8000` and
-runs the refresh pipeline in the background once a day. Stopping it at any point
-loses nothing, and the next start resumes.
+`arxiv-atlas run` serves the web dashboard immediately on `127.0.0.1:8000`
+without running heavy background refreshes automatically. Trigger a refresh
+whenever you want via the **Refresh** button in the dashboard or
+`arxiv-atlas refresh` (pass `--auto-refresh` or set `ARXIV_ATLAS_AUTO_REFRESH=1`
+to re-enable the daily background loop). Stopping a refresh at any point loses
+nothing, and the next run resumes.
 
 ## How it works
 

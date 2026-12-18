@@ -1,4 +1,4 @@
-"""Command-line entry point: `arxiv-atlas run` and `arxiv-atlas build`."""
+"""Command-line entry point: `arxiv-atlas run`, `refresh`, and `build`."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Annotated
 import psycopg
 import typer
 
-from arxiv_atlas.domains import DOMAINS
+from arxiv_atlas.domains import DEFAULT_DOMAIN_KEYS, DOMAINS
 from arxiv_atlas.embeddings.model import Embedder, Vectors
 
 DEFAULT_DSN = "postgresql://atlas:atlas@localhost:5432/atlas"
@@ -65,8 +65,17 @@ def main() -> None:
 
 
 @app.command()
-def run() -> None:
-    """Serve the web dashboard and refresh the default atlas once a day in the background."""
+def run(
+    auto_refresh: Annotated[
+        bool,
+        typer.Option(
+            "--auto-refresh/--no-auto-refresh",
+            envvar="ARXIV_ATLAS_AUTO_REFRESH",
+            help="Run the daily background refresh loop automatically (disabled by default).",
+        ),
+    ] = False,
+) -> None:
+    """Serve the web dashboard (use `refresh` or the UI button to update, or --auto-refresh)."""
     import uvicorn
 
     from arxiv_atlas.api.app import create_app
@@ -89,20 +98,67 @@ def run() -> None:
 
     manager = BuildManager(dsn, get_embedder)
     stop_event = threading.Event()
-    worker = threading.Thread(
-        target=_refresh_loop,
-        args=(dsn, get_embedder, manager, stop_event),
-        name="atlas-refresh",
-        daemon=True,
-    )
-    worker.start()
+    if auto_refresh:
+        worker = threading.Thread(
+            target=_refresh_loop,
+            args=(dsn, get_embedder, manager, stop_event),
+            name="atlas-refresh",
+            daemon=True,
+        )
+        worker.start()
 
     api = create_app(dsn=dsn, get_embedder=get_embedder, build_manager=manager)
-    log.info("serving dashboard at http://%s:%d", host, port)
+    log.info(
+        "serving dashboard at http://%s:%d (auto-refresh %s)",
+        host,
+        port,
+        "enabled" if auto_refresh else "off",
+    )
     try:
         uvicorn.run(api, host=host, port=port, log_level="warning")
     finally:
         stop_event.set()
+
+
+@app.command(name="refresh")
+def refresh_cmd(
+    domain: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--domain",
+            "-d",
+            help="Domain(s) to refresh (defaults to the default ML atlas).",
+            autocompletion=_complete_domain,
+        ),
+    ] = None,
+    since: Annotated[
+        int,
+        typer.Option("--since", help="Include papers published from Jan 1 of this year."),
+    ] = 2020,
+) -> None:
+    """Run one manual refresh pass (harvest, embed, refit topics, name topics)."""
+    from arxiv_atlas.embeddings.model import SentenceTransformerEmbedder
+    from arxiv_atlas.ingestion.oai_client import OaiClient
+    from arxiv_atlas.labeling import OllamaNamer
+    from arxiv_atlas.refresh import refresh
+
+    dsn = os.environ.get("DATABASE_URL", DEFAULT_DSN)
+    keys = domain if domain else list(DEFAULT_DOMAIN_KEYS)
+    embedder = SentenceTransformerEmbedder()
+    with (
+        psycopg.connect(dsn, autocommit=True) as conn,
+        OaiClient(contact=os.environ.get("ARXIV_ATLAS_CONTACT")) as client,
+        OllamaNamer() as namer,
+    ):
+        run_id = refresh(
+            conn,
+            client,
+            embedder,
+            namer=namer,
+            domain_keys=keys,
+            since=date(since, 1, 1),
+        )
+    log.info("saved atlas run %d", run_id)
 
 
 @app.command()

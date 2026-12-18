@@ -26,8 +26,9 @@ from arxiv_atlas.api.queries import (
     fetch_topic_detail,
     resolve_run_id,
 )
-from arxiv_atlas.domains import DOMAINS
+from arxiv_atlas.domains import DEFAULT_DOMAIN_KEYS, DOMAINS
 from arxiv_atlas.embeddings.model import Embedder
+from arxiv_atlas.refresh import TOPICS_SINCE
 from arxiv_atlas.topics.store import TopicStore
 
 STATIC_DIR = Path(__file__).parent.parent / "web"
@@ -210,6 +211,46 @@ def create_app(
     def start_domain_build(body: BuildRequest) -> dict[str, Any]:
         try:
             job = manager.start(body.domain_keys, date(body.since_year, 1, 1))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return job.to_dict()
+
+    @api.post("/api/refresh", status_code=202)
+    def start_refresh() -> dict[str, Any]:
+        domain_keys: list[str] = list(DEFAULT_DOMAIN_KEYS)
+        since = TOPICS_SINCE
+        with connect() as conn:
+            row = conn.execute(
+                "SELECT domain_keys, published_since FROM topic_runs ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row is not None:
+                if row[0]:
+                    domain_keys = list(row[0])
+                if isinstance(row[1], date):
+                    since = row[1]
+        try:
+            job = manager.start(domain_keys, since)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return job.to_dict()
+
+    @api.post("/api/runs/{run_id}/refresh", status_code=202)
+    def start_run_refresh(run_id: int) -> dict[str, Any]:
+        with connect() as conn:
+            row = conn.execute(
+                "SELECT domain_keys, published_since FROM topic_runs WHERE id = %s",
+                (run_id,),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        domain_keys = list(row[0]) if row[0] else list(DEFAULT_DOMAIN_KEYS)
+        since = row[1] if isinstance(row[1], date) else TOPICS_SINCE
+        try:
+            job = manager.start(domain_keys, since)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         except RuntimeError as exc:

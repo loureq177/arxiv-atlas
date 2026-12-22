@@ -14,20 +14,20 @@ podman compose up -d db ollama       # PostgreSQL 18 + pgvector and GPU-accelera
 podman exec arxiv-atlas_ollama_1 ollama pull qwen3.5:4b
 cp .env.example .env                 # then `set -a; source .env; set +a`
 uv sync
-source .venv/bin/activate            # exposes `arxiv-atlas` directly (or `uv tool install -e .`)
-arxiv-atlas --install-completion     # optional: tab completion for zsh/bash/fish
-arxiv-atlas run                      # dashboard at http://127.0.0.1:8000 (manual refresh)
-arxiv-atlas refresh                  # manually harvest, embed, and rebuild topics
-arxiv-atlas build -d q-bio --since 2024  # optional: build any domain atlas from CLI
+source .venv/bin/activate            # exposes `atlas` directly (or `uv tool install -e .`)
+atlas --install-completion           # optional: tab completion for zsh/bash/fish
+atlas run                            # dashboard at http://127.0.0.1:8000 (manual refresh)
+atlas refresh                        # manually harvest, embed, and rebuild topics
+atlas build -d q-bio --since 2024    # optional: build any domain atlas from CLI
 ```
 
 Or run every service in containers with `podman compose up -d` (docker compose
 works too).
 
-`arxiv-atlas run` serves the web dashboard immediately on `127.0.0.1:8000`
+`atlas run` serves the web dashboard immediately on `127.0.0.1:8000`
 without running heavy background refreshes automatically. Trigger a refresh
 whenever you want via the **Refresh** button in the dashboard or
-`arxiv-atlas refresh` (pass `--auto-refresh` or set `ARXIV_ATLAS_AUTO_REFRESH=1`
+`atlas refresh` (pass `--auto-refresh` or set `ARXIV_ATLAS_AUTO_REFRESH=1`
 to re-enable the daily background loop). Stopping a refresh at any point loses
 nothing, and the next run resumes.
 

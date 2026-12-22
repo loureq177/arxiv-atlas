@@ -1,4 +1,4 @@
-"""Command-line entry point: `arxiv-atlas run`, `refresh`, and `build`."""
+"""Command-line entry point: `atlas run`, `refresh`, and `build`."""
 
 from __future__ import annotations
 

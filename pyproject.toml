@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
-arxiv-atlas = "arxiv_atlas.cli:app"
+atlas = "arxiv_atlas.cli:app"
 
 [dependency-groups]
 dev = [

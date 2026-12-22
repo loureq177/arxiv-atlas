@@ -14,4 +14,4 @@ COPY src ./src
 RUN uv sync --frozen --no-dev
 
 EXPOSE 8000
-CMD ["uv", "run", "--no-sync", "arxiv-atlas", "run"]
+CMD ["uv", "run", "--no-sync", "atlas", "run"]

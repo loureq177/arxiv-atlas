@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import subprocess
 import threading
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlparse
 
 import psycopg
 import typer
@@ -19,9 +24,64 @@ DEFAULT_DSN = "postgresql://atlas:atlas@localhost:5432/atlas"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 REFRESH_EVERY = 24 * 3600  # seconds; arXiv announces new papers once a day
+DB_START_TIMEOUT_SEC = 20.0
+_LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1"})
 
 log = logging.getLogger("arxiv_atlas")
 app = typer.Typer(no_args_is_help=True, add_completion=True)
+
+
+def _db_reachable(dsn: str) -> bool:
+    try:
+        with psycopg.connect(dsn, connect_timeout=2):
+            return True
+    except psycopg.OperationalError:
+        return False
+
+
+def _find_compose_file() -> Path | None:
+    for root in (Path.cwd(), Path(__file__).resolve().parents[2]):
+        candidate = root / "compose.yaml"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _ensure_postgres(dsn: str) -> None:
+    """Start the local compose `db` service automatically when PostgreSQL is not running."""
+    if _db_reachable(dsn):
+        return
+    host = (urlparse(dsn).hostname or "").lower()
+    if host not in _LOCAL_HOSTS:
+        typer.echo(f"PostgreSQL at {host} is unreachable.", err=True)
+        raise typer.Exit(1)
+
+    compose_file = _find_compose_file()
+    engine = shutil.which("podman") or shutil.which("docker")
+    if compose_file is None or engine is None:
+        typer.echo(
+            "PostgreSQL is not running and no local compose.yaml / podman|docker was found.",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+    log.info("PostgreSQL is not running; starting db service via %s compose", Path(engine).name)
+    try:
+        subprocess.run(
+            [engine, "compose", "-f", str(compose_file), "up", "-d", "db"],
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        typer.echo(f"Failed to start PostgreSQL via compose (exit {exc.returncode}).", err=True)
+        raise typer.Exit(1) from exc
+
+    deadline = time.monotonic() + DB_START_TIMEOUT_SEC
+    while time.monotonic() < deadline:
+        if _db_reachable(dsn):
+            return
+        time.sleep(0.5)
+    typer.echo("PostgreSQL container started but did not accept connections in time.", err=True)
+    raise typer.Exit(1)
 
 
 def _complete_domain(incomplete: str) -> list[tuple[str, str]]:
@@ -82,6 +142,7 @@ def run(
     from arxiv_atlas.api.jobs import BuildManager
 
     dsn = os.environ.get("DATABASE_URL", DEFAULT_DSN)
+    _ensure_postgres(dsn)
     host = os.environ.get("HOST", DEFAULT_HOST)
     port = int(os.environ.get("PORT", str(DEFAULT_PORT)))
 
@@ -143,6 +204,7 @@ def refresh_cmd(
     from arxiv_atlas.refresh import refresh
 
     dsn = os.environ.get("DATABASE_URL", DEFAULT_DSN)
+    _ensure_postgres(dsn)
     keys = domain if domain else list(DEFAULT_DOMAIN_KEYS)
     embedder = SentenceTransformerEmbedder()
     with (
@@ -184,6 +246,7 @@ def build(
     from arxiv_atlas.refresh import refresh
 
     dsn = os.environ.get("DATABASE_URL", DEFAULT_DSN)
+    _ensure_postgres(dsn)
     embedder = SentenceTransformerEmbedder()
     with (
         psycopg.connect(dsn, autocommit=True) as conn,

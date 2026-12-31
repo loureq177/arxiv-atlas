@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -16,6 +17,9 @@ from urllib.parse import urlparse
 
 import psycopg
 import typer
+from typer._completion_shared import _get_shell_name, get_completion_script
+from typer._completion_shared import install as _typer_install_completion
+from typer.completion import show_callback
 
 from arxiv_atlas.domains import DEFAULT_DOMAIN_KEYS, DOMAINS
 from arxiv_atlas.embeddings.model import Embedder, Vectors
@@ -28,7 +32,62 @@ DB_START_TIMEOUT_SEC = 20.0
 _LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1"})
 
 log = logging.getLogger("arxiv_atlas")
-app = typer.Typer(no_args_is_help=True, add_completion=True)
+app = typer.Typer(no_args_is_help=True, add_completion=False)
+
+
+def _zshrc_loads_zfunc(zshrc_path: Path) -> bool:
+    if not zshrc_path.is_file():
+        return False
+    content = zshrc_path.read_text(encoding="utf-8", errors="replace")
+    if ".zfunc" in content:
+        return True
+    for rel in re.findall(r"""source\s+["']?\$?\{?ZDOTDIR\}?/([^"'\s]+)["']?""", content):
+        sourced = zshrc_path.parent / rel
+        if sourced.is_file() and ".zfunc" in sourced.read_text(encoding="utf-8", errors="replace"):
+            return True
+    return False
+
+
+def _install_zsh_completion(prog_name: str, complete_var: str) -> Path:
+    zdotdir = os.environ.get("ZDOTDIR")
+    zshrc_dir = Path(zdotdir).expanduser() if zdotdir else Path.home()
+    zshrc_path = zshrc_dir / ".zshrc"
+    if not _zshrc_loads_zfunc(zshrc_path):
+        zshrc_path.parent.mkdir(parents=True, exist_ok=True)
+        content = (
+            zshrc_path.read_text(encoding="utf-8", errors="replace") if zshrc_path.is_file() else ""
+        )
+        completion_line = "fpath+=~/.zfunc; autoload -Uz compinit; compinit"
+        if completion_line not in content:
+            content += f"\n{completion_line}\n"
+        if "zstyle" not in content:
+            content += "\nzstyle ':completion:*' menu select\n"
+        zshrc_path.write_text(f"{content.strip()}\n", encoding="utf-8")
+
+    path_obj = Path.home() / f".zfunc/_{prog_name}"
+    path_obj.parent.mkdir(parents=True, exist_ok=True)
+    path_obj.write_text(
+        get_completion_script(prog_name=prog_name, complete_var=complete_var, shell="zsh"),
+        encoding="utf-8",
+    )
+    return path_obj
+
+
+def _install_completion_callback(ctx: typer.Context, value: bool) -> None:
+    if not value or ctx.resilient_parsing:
+        return
+    prog_name = ctx.find_root().info_name or "atlas"
+    complete_var = f"_{prog_name.replace('-', '_').upper()}_COMPLETE"
+    shell = _get_shell_name()
+    if shell == "zsh":
+        path = _install_zsh_completion(prog_name, complete_var)
+    else:
+        shell, path = _typer_install_completion(
+            shell=shell, prog_name=prog_name, complete_var=complete_var
+        )
+    typer.secho(f"{shell} completion installed in {path}", fg=typer.colors.GREEN)
+    typer.echo("Completion will take effect once you restart the terminal")
+    raise typer.Exit(0)
 
 
 def _db_reachable(dsn: str) -> bool:
@@ -115,7 +174,26 @@ class _LockedEmbedder:
 
 
 @app.callback()
-def main() -> None:
+def main(
+    _install_completion: Annotated[
+        bool,
+        typer.Option(
+            "--install-completion",
+            is_eager=True,
+            callback=_install_completion_callback,
+            help="Install completion for the current shell.",
+        ),
+    ] = False,
+    _show_completion: Annotated[
+        bool,
+        typer.Option(
+            "--show-completion",
+            is_eager=True,
+            callback=show_callback,
+            help="Show completion for the current shell, to copy it or customize the installation.",
+        ),
+    ] = False,
+) -> None:
     """Topics, trends and semantic search across arXiv."""
     # Libraries only report problems; our own modules also report progress.
     logging.basicConfig(

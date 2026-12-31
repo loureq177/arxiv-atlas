@@ -130,3 +130,30 @@ def test_temporary_terminal_commands_are_removed():
     for removed in ("search", "topics", "trends"):
         result = CliRunner().invoke(app, [removed])
         assert result.exit_code != 0
+
+
+def test_install_completion_zsh_respects_zdotdir(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    zdotdir = fake_home / ".config/zsh"
+    zdotdir.mkdir(parents=True)
+    (zdotdir / ".zshrc").write_text('source "$ZDOTDIR/shared.zsh"\n', encoding="utf-8")
+    (zdotdir / "shared.zsh").write_text('fpath=("$HOME/.zfunc" $fpath)\n', encoding="utf-8")
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("ZDOTDIR", str(zdotdir))
+    with patch("arxiv_atlas.cli._get_shell_name", return_value="zsh"):
+        result = CliRunner().invoke(app, ["--install-completion"], prog_name="atlas")
+    assert result.exit_code == 0, result.output
+    assert (fake_home / ".zfunc/_atlas").is_file()
+    assert not (fake_home / ".zshrc").exists()
+    assert (zdotdir / ".zshrc").read_text(encoding="utf-8") == 'source "$ZDOTDIR/shared.zsh"\n'
+
+    # Plain ZDOTDIR without .zfunc configured writes to $ZDOTDIR/.zshrc, never ~/.zshrc.
+    plain_zdotdir = fake_home / ".config/zsh-plain"
+    plain_zdotdir.mkdir()
+    monkeypatch.setenv("ZDOTDIR", str(plain_zdotdir))
+    with patch("arxiv_atlas.cli._get_shell_name", return_value="zsh"):
+        result = CliRunner().invoke(app, ["--install-completion"], prog_name="atlas")
+    assert result.exit_code == 0, result.output
+    assert not (fake_home / ".zshrc").exists()
+    assert "fpath+=~/.zfunc" in (plain_zdotdir / ".zshrc").read_text(encoding="utf-8")
